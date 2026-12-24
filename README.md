@@ -1,93 +1,103 @@
 # DriftDock
 
-**Can an older Android shell still use the site after this release?**
+DriftDock is a local release check for Android apps that share a website
+and backend with older installations.
 
-DriftDock is an offline continuity audit for small Android teams sharing a
-live web origin. Give it one JSON file with your release policy, current
-observations and candidate observations. It checks the Play upload, the
-installed app's update path, web files, server operations and shared-origin
-handoff. Each finding explains its evidence and any unresolved action.
+The motivation is simple: passing the Android upload checks is not enough.
+For example, a new app might call `orders.v2` while an older Trusted Web
+Activity (TWA) still needs `orders.v1`. If the backend removes v1, the older
+app can break even though the new app has the right package ID, version and
+signing fingerprints.
 
-A typical failure is easy to miss. Both Android certificates match their
-respective policies. The new app calls `orders.v2`, but an installed Trusted
-Web Activity (TWA) still calls `orders.v1`. Removing that operation breaks
-the older client even on a release intended for a Play testing track.
+DriftDock brings those checks together in one local report. It is a small
+Python CLI, built to work offline without dependencies or API keys.
 
-## Try it in one minute
+## Getting started
 
-Use Python 3.10+ from a fresh checkout or extracted archive. Run the commands
-from the directory containing this README. No package installation, SDK,
-API key or network connection is needed.
+You'll need Python 3.10 or newer. Clone or extract the repository, then run
+these commands from its root:
 
 ```sh
+git clone https://github.com/eorngh/DriftDock.git
+cd DriftDock
 python -m driftdock examples/green.json
-python -m driftdock examples/red.json --format html > review.html
-python -m driftdock examples/unknown.json
 ```
 
-Open `review.html` locally. The second and third commands intentionally
-return nonzero codes. Run them individually if your shell stops on errors.
-Use `python3` if that is your Python 3 launcher. For byte-preserving UTF-8
-redirection on Windows, use PowerShell 7.4+ or Command Prompt.
-
-| Synthetic input | Exit | What to look for |
-| --- | ---: | --- |
-| [green.json](examples/green.json) | 0 | Both client contracts are satisfied. A renamed optional bundle is informational. |
-| [red.json](examples/red.json) | 1 | `server.candidate.legacy.0` points to `current.legacy.operations[0]`. The older operation is explicitly missing. |
-| [unknown.json](examples/unknown.json) | 2 | A partial operation list, a raw/gzip comparison and two unconfirmed handoff steps leave four gaps. |
-
-All three use **the same Android metadata**. The red example differs from
-green by a single operation status. The fixtures use synthetic declarations
-and illustrative hashes for `example.invalid`.
-
-![The red report shows matching Android metadata and a blocking older-client operation](docs/report.png)
-
-## Use your own evidence
-
-1. Start with a local copy of the green example inside an ignored `private/`
-   directory. Replace every example value. Choose one Android variant, one
-   installed device cohort and one shared HTTPS origin per audit.
-2. Set the policy from trusted records. Record the highest Play code across
-   tracks, the installed APK and the union of dependencies of supported
-   older clients. Keep versioned operation IDs distinct.
-3. Collect the upload and distribution metadata separately. Mark each
-   inventory complete only after checking its scope and pagination. Use
-   `null` or `unknown` where the [v1 contract](docs/input.md) permits gaps.
-4. Exercise an older shell, a browser under the previous service worker and
-   a rollback. Record the outcomes for this exact candidate. A general
-   confirmation cannot override a missing dependency.
-5. Run the audit. Use the zero-based references in the report to locate
-   observations privately. Keep original evidence and credentials out of Git.
+Try the failing example to see a report in the browser:
 
 ```sh
-python -m driftdock private/release.json > result.json
+python -m driftdock examples/red.json --format html > review.html
+```
+
+Open `review.html` locally. The failing example exits with code 1 on purpose.
+
+![DriftDock report showing a missing operation required by an older Android client](docs/report.png)
+
+The examples all use the same Android metadata and fictional site. Only
+the release evidence changes.
+
+| Example | Exit code | What you'll see |
+| --- | ---: | --- |
+| [green.json](examples/green.json) | 0 | The supplied evidence agrees with the release policy. |
+| [red.json](examples/red.json) | 1 | The old app still needs a server operation that the candidate removes. |
+| [unknown.json](examples/unknown.json) | 2 | There isn't enough evidence to make a decision. |
+
+Run the examples separately if your shell stops on nonzero exit codes. On
+Windows, use PowerShell 7.4+ or Command Prompt for UTF-8 output redirection.
+Use `python3` if that's your Python launcher.
+
+## What it checks
+
+- **Android:** package ID, upload and installed APK certificate fingerprints,
+  version codes, and evidence of signing-key rotation when needed.
+- **Web:** shared HTTPS origin, required file paths, and comparable file hashes.
+- **Backend:** operations needed by both the new release and older clients.
+- **Handoff:** recorded results of older-client, cache and rollback tests.
+
+## Auditing your own release
+
+Start with a copy of [the green example](examples/green.json). Save it as
+`private/release.json` and replace the example values with observations from
+your release. The `private/` folder is ignored by Git.
+
+Use one Android variant, one installed-device cohort and one HTTPS origin
+per audit. Record the highest Play version code across all tracks, keep the
+upload certificate separate from the distributed APK certificate, and list
+the files and operations your older clients actually need. Mark inventories
+complete only when you've checked the full scope. If evidence is missing,
+leave it unknown rather than guessing.
+
+Before releasing, test an older installed app, a page controlled by the
+previous service worker, and your rollback. Record the actual results.
+
+```sh
+python -m driftdock private/release.json
 python -m driftdock private/release.json --format html > review.html
 ```
 
-For optional local **byte** checks, see the [inspection example](docs/input.md#local-inspection).
-An artifact listed without `--inspect` stays unknown. No file path in the
-JSON can trigger a read without that flag.
+Optional local file hashing is available with `--inspect`. See the
+[input guide](docs/input.md#local-inspection) before enabling it. DriftDock
+does not read artifact paths from the manifest unless you pass that flag.
 
-## Read a decision
+## Reading the result
 
-| Status | Exit | Meaning |
+| Status | Exit code | What to do |
 | --- | ---: | --- |
-| `pass` | 0 | Configured comparisons agree with the supplied evidence. |
-| `block` | 1 | At least one blocking mismatch. Other gaps remain visible. |
-| `unknown` | 2 | Critical evidence is incomplete and no blocker was established. |
-| `invalid` | 2 | Input, path or read failure. No audit findings are published. |
+| `pass` | 0 | The configured checks agree with the evidence. |
+| `block` | 1 | Investigate a confirmed mismatch before releasing. |
+| `unknown` | 2 | Collect the missing evidence. |
+| `invalid` | 2 | Fix the manifest or local file access; no findings are published. |
 
-JSON is the default. Reports are deterministic and omit input values such
-as labels, package IDs, URLs, certificate hashes and local file names.
-HTML is a single static file with local navigation and no scripts, external
-assets or telemetry. Review reports before sharing, as they reveal findings
-and counts.
+JSON is the default output. The HTML report is a standalone document with
+no scripts or external assets. Both formats omit the supplied package IDs,
+URLs, certificate hashes and local file names. Review a report before
+sharing it, and keep original evidence and credentials out of Git.
 
-**Evidence boundary.** Matching fingerprints do not authenticate signatures
-or establish key lineage. Tool results and handoff confirmations are supplied
-by the operator. Local inspection computes SHA-256 over bytes. DriftDock does
-not parse Android binaries, invoke signing tools, query services, deploy files,
-predict store approval or certify production readiness.
+DriftDock is an evidence checker, not a signing or deployment tool. It
+doesn't inspect APK or AAB signatures, query Play or Firebase, deploy a
+site, or run the older-client tests for you. Local inspection checks file
+bytes only. A passing report means the evidence you supplied satisfies
+the configured checks; it isn't a guarantee of production readiness.
 
 ## Development
 
@@ -96,18 +106,17 @@ python -B -W error -m unittest discover -s tests -v
 python -B -m driftdock examples/green.json
 ```
 
-Use a writable checkout with ordinary, single-link files. If your workspace
-creates hard links, extract a clean source archive. Tests use synthetic files
-and include real subprocess calls. Platform-specific link and FIFO cases
-run where supported. [CI](.github/workflows/ci.yml) runs tests and the green CLI
-example on Linux, macOS and Windows. It has no publishing step.
+The tests use synthetic fixtures and the Python standard library. Use a
+writable checkout without hard-linked files; extract a clean archive if
+your workspace creates them. [CI](.github/workflows/ci.yml) runs on Linux,
+macOS and Windows.
 
-- [Input, decision rules and output contract](docs/input.md)
-- [Comparison with focused tools and official sources](docs/positioning.md)
-- [Maintenance and contribution guide](CONTRIBUTING.md)
+- [Manifest and report format](docs/input.md)
+- [Platform behavior and companion tools](docs/positioning.md)
+- [Contributing](CONTRIBUTING.md)
 
 ## License
 
-[MIT](LICENSE) draft, pending confirmation of the copyright holder before
-publication. DriftDock is a working title. Name and trademark availability
-have not been established.
+See the [MIT license](LICENSE). Copyright-holder attribution is pending
+confirmation. DriftDock is a working name and has not been checked for
+trademark availability.
