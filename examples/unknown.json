@@ -1,0 +1,118 @@
+{
+  "schema": 1,
+  "label": "Harbor demo",
+  "policy": {
+    "package": "invalid.example.harbor",
+    "origin": "https://example.invalid",
+    "upload_cert": "ff4085ad157354dc8ea67a848e7c2270b4a19282713cf3a7ecf8e0ffbb159ed1",
+    "app_cert": "a172cedcae47474b615c54d510a5d84a8dea3032e958587430b413538be3f333",
+    "required_paths": [
+      "/index.html"
+    ],
+    "required_operations": [
+      "orders.v2"
+    ]
+  },
+  "current": {
+    "highest_play_code": 42,
+    "device": {
+      "package": "invalid.example.harbor",
+      "version_code": 41,
+      "signer": "a172cedcae47474b615c54d510a5d84a8dea3032e958587430b413538be3f333",
+      "source": "manual"
+    },
+    "legacy": {
+      "paths": [
+        "/legacy.json"
+      ],
+      "operations": [
+        "orders.v1"
+      ]
+    },
+    "web": {
+      "origin": "https://example.invalid",
+      "complete": true,
+      "files": [
+        {
+          "path": "/index.html",
+          "representation": "raw",
+          "sha256": "bc97cdd1eae92f66e9d8f7ae79c19dbbdc660fb335ddf3201d929dd983c293d3"
+        },
+        {
+          "path": "/legacy.json",
+          "representation": "raw",
+          "sha256": "f379ccb92b9116442dc65bdc35648a85d3786b34779db7f704a901fa07b00cb6"
+        },
+        {
+          "path": "/assets/site-a.js",
+          "representation": "raw",
+          "sha256": "75dbd2c9e1c4ff40dbea904088a6398f4e2b9c91d59b1638fa72b4c825ac845f"
+        }
+      ],
+      "missing": []
+    },
+    "server": {
+      "complete": true,
+      "operations": [
+        {
+          "id": "orders.v1",
+          "status": "compatible"
+        },
+        {
+          "id": "preview.v1",
+          "status": "compatible"
+        }
+      ]
+    }
+  },
+  "candidate": {
+    "upload": {
+      "package": "invalid.example.harbor",
+      "version_code": 43,
+      "signer": "ff4085ad157354dc8ea67a848e7c2270b4a19282713cf3a7ecf8e0ffbb159ed1",
+      "source": "manual"
+    },
+    "device": {
+      "package": "invalid.example.harbor",
+      "version_code": 43,
+      "signer": "a172cedcae47474b615c54d510a5d84a8dea3032e958587430b413538be3f333",
+      "source": "manual"
+    },
+    "web": {
+      "origin": "https://example.invalid",
+      "complete": true,
+      "files": [
+        {
+          "path": "/index.html",
+          "representation": "gzip",
+          "sha256": "4d030100107be4abf2e18414428fe554a28ffbc8f87fabee264cc333b4a763ff"
+        },
+        {
+          "path": "/legacy.json",
+          "representation": "raw",
+          "sha256": "f379ccb92b9116442dc65bdc35648a85d3786b34779db7f704a901fa07b00cb6"
+        },
+        {
+          "path": "/assets/site-b.js",
+          "representation": "raw",
+          "sha256": "9a2a30584eaa68c164ea3a1a2423871ed28b4be560817d3cce4981f6cd3da2b6"
+        }
+      ],
+      "missing": []
+    },
+    "server": {
+      "complete": false,
+      "operations": [
+        {
+          "id": "orders.v2",
+          "status": "compatible"
+        }
+      ]
+    },
+    "handoff": {
+      "older_clients": "confirmed",
+      "cache": "unknown",
+      "rollback": "unknown"
+    }
+  }
+}

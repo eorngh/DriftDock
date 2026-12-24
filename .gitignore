@@ -1,0 +1,30 @@
+# Local observations, reports and build artifacts
+/private/
+/reports/
+*.json
+!/examples/green.json
+!/examples/red.json
+!/examples/unknown.json
+*.html
+*.apk
+*.aab
+*.zip
+*.keystore
+*.jks
+*.pem
+*.p12
+*.key
+.env*
+local.properties
+
+# Developer tools
+__pycache__/
+*.py[cod]
+.venv/
+.coverage
+build/
+dist/
+*.egg-info/
+.DS_Store
+.idea/
+.vscode/
