@@ -26,8 +26,10 @@ _DEVICE = re.compile(r"(?:CON|PRN|AUX|NUL|COM[0-9]|LPT[0-9])", re.ASCII | re.I)
 class Invalid(ValueError):
     """Only a fixed reason code may cross the CLI boundary."""
 
-    def __init__(self, code: str):
+    def __init__(self, code: str, *, field: str | None = None):
         self.code = code
+        if field is not None:
+            self.field = field
         super().__init__(code)
 
 
@@ -64,12 +66,14 @@ if os.name == "nt":
 def _leaf(parts: list[str], stack: ExitStack) -> tuple[str, int | None, int]:
     if os.name == "nt":
         name = ""
-        for component in parts:
+        for index, component in enumerate(parts):
             name = os.path.join(name, component)
             attrs = _attributes(name)
             if attrs == 0xFFFFFFFF:
                 raise OSError
             if attrs & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+                raise Invalid("invalid_path")
+            if index < len(parts) - 1 and not (attrs & stat.FILE_ATTRIBUTE_DIRECTORY):
                 raise Invalid("invalid_path")
         return name, None, os.O_RDONLY | os.O_BINARY
 
@@ -85,34 +89,94 @@ def _leaf(parts: list[str], stack: ExitStack) -> tuple[str, int | None, int]:
     return parts[-1], parent, flags
 
 
-def _chunks(parts: list[str], limit: int, error: str) -> Iterator[bytes]:
+def _locate(parts: list[str], stack: ExitStack, limit: int):
+    name, parent, flags = _leaf(parts, stack)
+    info = os.stat(name, dir_fd=parent, follow_symlinks=False)
+    if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+        raise Invalid("invalid_path")
+    if info.st_size > limit:
+        raise Invalid("input_limit")
+    return name, parent, flags, info
+
+
+def _same(a: os.stat_result, b: os.stat_result) -> bool:
+    return (os.path.samestat(a, b) and b.st_nlink == 1
+            and a.st_size == b.st_size and a.st_mtime_ns == b.st_mtime_ns
+            and (os.name == "nt" or a.st_ctime_ns == b.st_ctime_ns))
+
+
+def _artifact_parts(manifest_path: str, relative_path: str) -> list[str]:
+    parts = _manifest_parts(manifest_path)
+    validate_relative(relative_path)
+    return parts[:-1] + relative_path.split("/")
+
+
+class ReadSet:
+    """Per-audit metadata for the manifest and opted-in files. No open handles."""
+
+    def __init__(self):
+        self._files: dict[tuple[str, ...], tuple[os.stat_result, str | None]] = {}
+
+    def has_observation(self, parts: list[str]) -> bool:
+        return tuple(parts) in self._files
+
+    def observe(self, parts: list[str], info: os.stat_result, field: str | None = None) -> None:
+        previous, field = self._files.setdefault(tuple(parts), (info, field))
+        if not _same(previous, info):
+            raise Invalid("evidence_unstable", field=field)
+
+    def expect_artifact(self, path: str, relative: str, field: str) -> None:
+        parts = _artifact_parts(path, relative)
+        try:
+            with ExitStack() as stack:
+                *_, info = _locate(parts, stack, MAX_ARTIFACT)
+                self.observe(parts, info, field)
+        except (OSError, NotImplementedError):
+            raise Invalid("artifact_unreadable") from None
+
+    def recheck(self) -> None:
+        # Resolve from the working directory again, never from an old handle.
+        for parts, (before, field) in self._files.items():
+            try:
+                with ExitStack() as stack:
+                    limit = MAX_MANIFEST if field is None else MAX_ARTIFACT
+                    *_, current = _locate(list(parts), stack, limit)
+                    if _same(before, current):
+                        continue
+            except (OSError, NotImplementedError, Invalid):
+                pass
+            raise Invalid("evidence_unstable", field=field)
+
+
+def _chunks(parts: list[str], limit: int, error: str,
+            reads: ReadSet | None = None) -> Iterator[bytes]:
     try:
         with ExitStack() as stack:
-            name, parent, flags = _leaf(parts, stack)
-            before = os.stat(name, dir_fd=parent, follow_symlinks=False)
-            if not stat.S_ISREG(before.st_mode) or before.st_nlink != 1:
-                raise Invalid("invalid_path")
-            if before.st_size > limit:
-                raise Invalid("input_limit")
+            try:
+                name, parent, flags, before = _locate(parts, stack, limit)
+            except (OSError, NotImplementedError, Invalid):
+                # A second lookup of a pinned file is also a recheck, even before hashing.
+                if reads is not None and reads.has_observation(parts):
+                    raise Invalid("evidence_unstable") from None
+                raise
+            if reads is not None:
+                reads.observe(parts, before)
             fd = os.open(name, flags, dir_fd=parent)
             stack.callback(os.close, fd)
             opened = os.fstat(fd)
-            if not os.path.samestat(before, opened) or opened.st_nlink != 1:
-                raise Invalid("invalid_path")
+            if not _same(before, opened):
+                if reads is None and (not os.path.samestat(before, opened) or opened.st_nlink != 1):
+                    raise Invalid("invalid_path")
+                raise Invalid("evidence_unstable")
             remaining = before.st_size
             while remaining:
                 block = os.read(fd, min(remaining, 64 * 1024))
                 if not block:
-                    raise Invalid(error)
+                    raise Invalid("evidence_unstable")
                 remaining -= len(block)
                 yield block
-            after = os.fstat(fd)
-            if (
-                before.st_size != after.st_size
-                or before.st_mtime_ns != after.st_mtime_ns
-                or after.st_nlink != 1
-            ):
-                raise Invalid(error)
+            if not _same(before, os.fstat(fd)):
+                raise Invalid("evidence_unstable")
     except (OSError, NotImplementedError):
         raise Invalid(error) from None
 
@@ -182,8 +246,8 @@ def _check_tree(root: dict) -> None:
             pending.extend(value)
 
 
-def load_manifest(path: str) -> dict:
-    raw = b"".join(_chunks(_manifest_parts(path), MAX_MANIFEST, "manifest_unreadable"))
+def load_manifest(path: str, *, reads: ReadSet | None = None) -> dict:
+    raw = b"".join(_chunks(_manifest_parts(path), MAX_MANIFEST, "manifest_unreadable", reads))
     try:
         text = raw.decode("utf-8")
         _check_depth(text)
@@ -203,12 +267,11 @@ def load_manifest(path: str) -> dict:
         raise Invalid("invalid_json") from None
 
 
-def artifact_sha256(manifest_path: str, relative_path: str) -> str:
+def artifact_sha256(manifest_path: str, relative_path: str, *,
+                    reads: ReadSet | None = None) -> str:
     """Hash the exact local bytes, without inspecting signatures or archives."""
-    parts = _manifest_parts(manifest_path)
-    validate_relative(relative_path)
+    parts = _artifact_parts(manifest_path, relative_path)
     digest = hashlib.sha256()
-    for block in _chunks(parts[:-1] + relative_path.split("/"), MAX_ARTIFACT,
-                         "artifact_unreadable"):
+    for block in _chunks(parts, MAX_ARTIFACT, "artifact_unreadable", reads):
         digest.update(block)
     return digest.hexdigest()

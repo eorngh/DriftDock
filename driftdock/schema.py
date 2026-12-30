@@ -2,6 +2,7 @@
 
 import re
 
+from ._label import printable_label
 from .reader import Invalid, validate_relative
 
 CERT = re.compile("[0-9a-fA-F]{64}")
@@ -120,14 +121,18 @@ def extras(candidate):
         for key in ("from", "to"):
             matches(value[key], CERT, "candidate.lineage." + key)
         require(type(value["verified"]) is bool, "candidate.lineage.verified")
-        require(value["from"].lower() != value["to"].lower(), "candidate.lineage")
+        require(value["from"].lower() != value["to"].lower(),
+                "candidate.lineage.to", "duplicate_identity")
 
     roles, paths = set(), set()
     for item, at in array(candidate.get("artifacts", []), "candidate.artifacts", 2):
         shape(item, at, "role path sha256")
         require(item["role"] in ("device", "upload"), at + ".role")
         unique(roles, item["role"], at + ".role")
-        validate_relative(item["path"])
+        try:
+            validate_relative(item["path"])
+        except Invalid as exc:
+            raise SchemaError(at + ".path", exc.code) from None
         unique(paths, item["path"].lower(), at + ".path")
         matches(item["sha256"], CERT, at + ".sha256")
 
@@ -137,8 +142,7 @@ def validate(manifest: dict) -> None:
     require(type(manifest["schema"]) is int and manifest["schema"] == 1,
             "schema", "unsupported_schema")
     label = manifest.get("label", "")
-    require(isinstance(label, str) and len(label) <= 120 and
-            all(ch.isprintable() for ch in label), "label")
+    require(isinstance(label, str) and len(label) <= 120 and printable_label(label), "label")
 
     policy = manifest["policy"]
     shape(policy, "policy", "package origin upload_cert app_cert required_paths required_operations")

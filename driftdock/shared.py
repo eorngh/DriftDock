@@ -21,17 +21,24 @@ def handoff(candidate):
                     action, "candidate.handoff." + gate)
 
 
+def mixed_representations(old, new):
+    return {old["representation"], new["representation"]} == {"raw", "gzip"}
+
+
 def web_delta(before, after):
     common = before.keys() & after.keys()
     unmatched = before.keys() ^ after.keys()
     same = changed = mixed = incomplete = 0
     for path in common:
         old, new = before[path], after[path]
-        if not all(f["sha256"] and f["representation"] for f in (old, new)):
-            incomplete += 1
-        elif old["representation"] != new["representation"]:
-            mixed += 1
-        elif old["sha256"].lower() == new["sha256"].lower():
+        # A known raw/gzip disagreement survives a missing digest.
+        missing = not all(f["sha256"] and f["representation"] for f in (old, new))
+        different = mixed_representations(old, new)
+        incomplete += int(missing)
+        mixed += int(different)
+        if missing or different:
+            continue
+        if old["sha256"].lower() == new["sha256"].lower():
             same += 1
         else:
             changed += 1
@@ -39,23 +46,69 @@ def web_delta(before, after):
         item = before.get(path) or after[path]
         if not item["sha256"] or not item["representation"]:
             incomplete += 1
-    return {"same": same, "changed": changed, "current_only": len(before) - len(common),
-            "candidate_only": len(after) - len(common), "mixed": mixed, "incomplete": incomplete}
+    delta = {"same": same, "changed": changed, "current_only": len(before) - len(common),
+             "candidate_only": len(after) - len(common), "mixed": mixed, "incomplete": incomplete}
+    if mixed or incomplete:
+        # Cause counts overlap and may include one-sided paths. Count shared paths directly.
+        delta["uncompared"] = len(common) - same - changed
+    return delta
 
 
-def first_hash_gap(before, after):
-    """Use array positions, never path names or unordered set iteration, for diagnostics."""
+def hash_gap_refs(before, after):
+    """Keep the first example of each cause in encounter order, using indexes only."""
+    refs = {}
+
+    def record_missing(item, ref):
+        for field in ("sha256", "representation"):
+            if item[field] is None:
+                refs.setdefault("incomplete", f"{ref}.{field}")
+                return
+
     previous = {path: i for i, path in enumerate(before)}
     for i, (path, item) in enumerate(after.items()):
         ref = f"candidate.web.files[{i}]"
-        if not item["sha256"] or not item["representation"]:
-            return ref
-        if path in before and item["representation"] != before[path]["representation"]:
-            return f"current.web.files[{previous[path]}] / {ref}"
-    for i, item in enumerate(before.values()):
-        if not item["sha256"] or not item["representation"]:
-            return f"current.web.files[{i}]"
-    return ""
+        if path in before:
+            other = f"current.web.files[{previous[path]}]"
+            if mixed_representations(before[path], item):
+                refs.setdefault("mixed", f"{other} / {ref}")
+            record_missing(before[path], other)
+        record_missing(item, ref)
+        if len(refs) == 2:
+            return refs
+    for path, i in previous.items():
+        if path not in after:
+            record_missing(before[path], f"current.web.files[{i}]")
+    return refs
+
+
+def hash_check(before, after, delta):
+    key, title, evidence = "web.hashes", "Hash comparability", "Declared SHA-256"
+    mixed, incomplete = delta["mixed"], delta["incomplete"]
+    if not (mixed or incomplete):
+        return Check(key, title, "pass", evidence, "Each common path uses comparable representations.")
+
+    refs = hash_gap_refs(before, after)
+    first = next(iter(refs.values()))
+    reasons, actions = [], []
+    if mixed:
+        noun = "path" if mixed == 1 else "paths"
+        reasons.append(f"Raw and gzip SHA-256 values cannot be compared on {mixed} {noun}.")
+        pair = "this pair" if first == refs["mixed"] else refs["mixed"]
+        actions.append(f"Use the same byte representation for {pair}.")
+    if incomplete:
+        verb = "path lacks" if incomplete == 1 else "paths lack"
+        reasons.append(f"{incomplete} {verb} a digest or a representation.")
+        field = "the indicated field" if first == refs["incomplete"] else refs["incomplete"]
+        actions.append(f"Supply the missing value in {field}.")
+    if mixed and incomplete:
+        reasons.append("A path can count in both groups.")
+    uncompared = delta["uncompared"]
+    if uncompared:
+        noun = "path" if uncompared == 1 else "paths"
+        reasons.append(f"{uncompared} shared {noun} could not be compared.")
+    else:
+        reasons.append("Only one-sided paths lack hash evidence.")
+    return Check(key, title, "unknown", evidence, " ".join(reasons), " ".join(actions), first)
 
 
 def compare_web(policy, current, candidate):
@@ -80,16 +133,7 @@ def compare_web(policy, current, candidate):
                       "Both file inventories are marked complete." if complete else
                       "At least one inventory is partial. Counts describe observed paths only.",
                       "Collect all file pages for both versions."))
-    gaps = []
-    if delta["mixed"]:
-        gaps.append("Raw and gzip SHA-256 values cannot be compared across representations.")
-    if delta["incomplete"]:
-        gaps.append("Some paths lack a digest or a representation.")
-    rows.append(Check("web.hashes", "Hash comparability", "unknown" if gaps else "pass",
-                      "Declared SHA-256",
-                      " ".join(gaps) or "Each common path uses comparable representations.",
-                      "Supply SHA-256 over the same representation on both sides.",
-                      first_hash_gap(*files) if gaps else ""))
+    rows.append(hash_check(*files, delta))
     rows.append(Check("web.delta", "Observed file changes", "info", "Path comparison",
                       f'{delta["changed"]} changed, {delta["current_only"]} current only, '
                       f'{delta["candidate_only"]} candidate only and {delta["same"]} unchanged. '
@@ -116,7 +160,7 @@ def required(policy, current, candidate):
         web, server = data["web"], data["server"]
         present = {item["path"] for item in web["files"]}
         absent = set(web.get("missing", []))
-        operations = {op["id"]: op["status"] for op in server["operations"]}
+        operations = {op["id"]: (i, op["status"]) for i, op in enumerate(server["operations"])}
         for category in ("paths", "operations"):
             for name, owner, index, ref in dependencies(policy, current, category):
                 if side == "current" and owner != "legacy":
@@ -135,7 +179,10 @@ def required(policy, current, candidate):
                     action = "Locate the referenced path and verify it on the expected origin."
                 else:
                     group, noun, evidence = "server", "operation", "Server inventory"
-                    observed = operations.get(name, "missing" if server["complete"] else "unknown")
+                    # A listed status and an inference from coverage can have the same verdict.
+                    slot, observed = operations.get(
+                        name, (None, "missing" if server["complete"] else "unknown")
+                    )
                     state, reason = {
                         "compatible": ("pass", "The required operation is marked compatible."),
                         "missing": ("block", "The required operation is missing."),
@@ -143,7 +190,17 @@ def required(policy, current, candidate):
                         "unknown": ("unknown", "Compatibility is unconfirmed. An incomplete list cannot prove absence."),
                     }[observed]
                     action = "Verify the referenced contract with the client that still calls it."
-                    if side == "candidate" and state == "block":
+                    if slot is not None and observed == "unknown":
+                        reason = "The operation is listed, but its compatibility is marked unknown."
+                        action = ("Test the listed operation with the affected client and record "
+                                  "the verified compatibility status.")
+                        ref += f" / {side}.server.operations[{slot}].status"
+                    elif slot is None and observed == "missing":
+                        reason = "The required operation is absent from an inventory marked complete."
+                        action = ("Check the scope and completeness of the inventory. If the operation "
+                                  "is missing, restore compatibility and retest the affected client.")
+                        ref += f" / {side}.server.complete"
+                    elif side == "candidate" and state == "block":
                         action = "Restore a compatible operation or adapter and retest the affected client."
                 yield Check(f"{group}.{side}.{owner}.{index}",
                             f"{title} {noun} {index + 1} · {side}", state, evidence, reason, action, ref)

@@ -10,6 +10,7 @@ import unittest
 from unittest.mock import patch
 
 from driftdock.audit import audit
+from driftdock.reader import artifact_sha256
 
 
 class Inspection(unittest.TestCase):
@@ -66,6 +67,33 @@ class Inspection(unittest.TestCase):
                 self.items.append({**self.item, **override})
                 self.check("invalid")
                 self.items.pop()
+
+    def test_crossed_digests_locate_the_other_role_without_accepting_it(self):
+        other = self.file.with_name("second.bin")
+        other.write_bytes(b"second sample")
+        self.items.append(dict(role="device", path=other.name, sha256=self.item["sha256"]))
+        self.item["sha256"] = hashlib.sha256(other.read_bytes()).hexdigest()
+        with patch("driftdock.audit.artifact_sha256", wraps=artifact_sha256) as read:
+            result = self.check("block")
+        self.assertEqual([c.args[1] for c in read.call_args_list], [self.file.name, other.name])
+        rows = {r["id"]: r for r in result["checks"]}
+        self.assertEqual(result["counts"]["block"], 2)
+        for i, item in enumerate(self.items):
+            row = rows["files." + item["role"]]
+            self.assertEqual(row["status"], "block")
+            self.assertIn(f"candidate.artifacts[{i}].path", row["ref"])
+            self.assertIn(f"candidate.artifacts[{1-i}].sha256", row["reason"])
+            self.assertIn(self.items[1-i]["role"], row["reason"])
+            self.assertNotIn(item["sha256"], str(result))
+
+    def test_crossed_digests_require_two_observed_matches(self):
+        other = self.file.with_name("second.bin")
+        other.write_bytes(b"unrelated")
+        self.items.append(dict(role="device", path=other.name, sha256=self.item["sha256"]))
+        self.item["sha256"] = hashlib.sha256(b"expected").hexdigest()
+        self.assertNotIn("reverse match", str(self.check("block")))
+        with patch("driftdock.audit.artifact_sha256", side_effect=AssertionError("read")):
+            self.assertNotIn("reverse match", str(self.check("unknown", inspect=False)))
 
     def test_identical_bytes_conflicting_signer_declarations(self):
         other = self.file.with_name("second.bin")
