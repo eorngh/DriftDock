@@ -42,7 +42,9 @@ class ReleaseAcceptance(unittest.TestCase):
         report = json.loads(self.invoke(expected, *args, raw=raw))
         self.assertEqual(report["status"], expected, report)
         if expected == "invalid":
-            return
+            self.assertEqual(report["checks"], [])
+            self.assertNotIn("web_delta", report)
+            return report["error"]
         return {check["id"]: check for check in report["checks"]}
 
     def test_documented_examples(self):
@@ -138,16 +140,20 @@ class ReleaseAcceptance(unittest.TestCase):
 
     def test_duplicate_keys_and_duplicate_file_identity_are_invalid(self):
         raw = '{"schema":1,' + json.dumps(self.data)[1:]
-        self.report("invalid", raw=raw)
+        self.assertEqual(self.report("invalid", raw=raw), {"code": "invalid_json"})
         files = self.next["web"]["files"]
         files.append(dict(files[0]))
-        self.report("invalid")
+        self.assertEqual(self.report("invalid"), {
+            "code": "duplicate_identity", "field": f"candidate.web.files[{len(files) - 1}].path"
+        })
 
     def test_traversal_rejected_without_echoing_path(self):
         self.next["artifacts"] = [
             {"role": "upload", "path": "../sensitive-path.aab", "sha256": "ac" * 32}
         ]
-        self.report("invalid", "--inspect")
+        self.assertEqual(self.report("invalid", "--inspect"), {
+            "code": "invalid_path", "field": "candidate.artifacts[0].path"
+        })
 
     def test_public_reports_are_deterministic_and_omit_untrusted_labels(self):
         self.data["label"] = '테스트 <img src=x onerror="alert(123)">private-marker'
@@ -163,4 +169,4 @@ class ReleaseAcceptance(unittest.TestCase):
 
     def test_unknown_credentials_never_reflected_in_validation_output(self):
         self.data["private_key"] = "synthetic-private-marker"
-        self.report("invalid")
+        self.assertEqual(self.report("invalid"), {"code": "unexpected_field", "field": "$"})

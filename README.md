@@ -12,18 +12,25 @@ signing fingerprints.
 DriftDock brings those checks together in one local report. It is a small
 Python CLI, built to work offline without dependencies or API keys.
 
+## Reviewing 0.2.0-rc.1
+
+This release candidate distinguishes a file that changed during inspection
+from a path that was already invalid. It also reports a conflicting signer
+even when the other observation is missing. See the
+[changes and compatibility notes](CHANGELOG.md).
+
 ## Getting started
 
-You'll need Python 3.10 or newer. Clone or extract the repository, then run
-these commands from its root:
+Use Python 3.10 or later. For this candidate, extract the matching source
+archive into a new directory. From the directory containing this README,
+check the version before running the examples.
 
 ```sh
-git clone https://github.com/eorngh/DriftDock.git
-cd DriftDock
+python -m driftdock --version
 python -m driftdock examples/green.json
 ```
 
-Try the failing example to see a report in the browser:
+For a report you can open in a browser, try the failing example.
 
 ```sh
 python -m driftdock examples/red.json --format html > review.html
@@ -32,6 +39,8 @@ python -m driftdock examples/red.json --format html > review.html
 Open `review.html` locally. The failing example exits with code 1 on purpose.
 
 ![DriftDock report showing a missing operation required by an older Android client](docs/report.png)
+
+The screenshot shows the 0.1.0 report. Generate `review.html` for the current layout.
 
 The examples all use the same Android metadata and fictional site. Only
 the release evidence changes.
@@ -77,7 +86,11 @@ python -m driftdock private/release.json --format html > review.html
 
 Optional local file hashing is available with `--inspect`. See the
 [input guide](docs/input.md#local-inspection) before enabling it. DriftDock
-does not read artifact paths from the manifest unless you pass that flag.
+validates declared paths but only opens the listed files with that flag.
+
+If `--inspect` returns `evidence_unstable`, wait for the build to finish.
+Collect the manifest and listed files again in a stationary directory,
+then rerun the full audit. Use ordinary copies for any hard-linked files.
 
 ## Reading the result
 
@@ -86,7 +99,11 @@ does not read artifact paths from the manifest unless you pass that flag.
 | `pass` | 0 | The configured checks agree with the evidence. |
 | `block` | 1 | Investigate a confirmed mismatch before releasing. |
 | `unknown` | 2 | Collect the missing evidence. |
-| `invalid` | 2 | Fix the manifest or local file access; no findings are published. |
+| `invalid` | 2 | Correct the input or file access and rerun the audit. No findings are issued. |
+
+A failed report write also exits with code 2. Discard partial output. For
+automation, require a complete document and compare its exit code with the
+process status. See [output handling](docs/input.md#output-v1).
 
 JSON is the default output. The HTML report is a standalone document with
 no scripts or external assets. Both formats omit the supplied package IDs,
@@ -107,7 +124,7 @@ python -B -m driftdock examples/green.json
 ```
 
 The tests use synthetic fixtures and the Python standard library. Use a
-writable checkout without hard-linked files; extract a clean archive if
+writable checkout without hard-linked files. Extract a clean archive if
 your workspace creates them. [CI](.github/workflows/ci.yml) runs on Linux,
 macOS and Windows.
 

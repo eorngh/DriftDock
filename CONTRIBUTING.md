@@ -13,7 +13,7 @@ python -B -m driftdock examples/green.json
 | Module in `driftdock/` | Responsibility |
 | --- | --- |
 | `reader.py` | Bounded path traversal, byte inspection, strict JSON decoding |
-| `schema.py` | Closed v1 schema, types, limits and identity uniqueness |
+| `schema.py`, `_label.py` | Closed v1 schema, printable labels, limits and identity uniqueness |
 | `android.py` | Play and installed-device comparisons |
 | `shared.py` | Web and server dependencies, hash delta and handoff |
 | `audit.py` | Coordination, explicit local inspection and redacted failures |

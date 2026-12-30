@@ -10,6 +10,10 @@ SCOPE = ("Checks cover supplied evidence only. DriftDock does not authenticate s
          "verify key lineage or establish production readiness.")
 
 
+RECHECK = ("An input changed or could not be rechecked. Wait for writes to finish, "
+           "use stable copies of the inputs and rerun the full audit.")
+
+
 @dataclass(frozen=True)
 class Check:
     id: str
@@ -30,7 +34,8 @@ class Check:
 
 
 def report(checks=(), *, delta=None, error=None):
-    rows = [item.public() for item in checks]
+    # Discard partial work on invalid input before publishing findings or counts.
+    rows = [] if error else [item.public() for item in checks]
     counts = Counter(row["status"] for row in rows)
     if error:
         status = "invalid"
@@ -46,7 +51,8 @@ def report(checks=(), *, delta=None, error=None):
         "scope": SCOPE, "checks": rows,
     }
     if error:
-        result["error"] = error
+        result["error"] = (dict(error, action=RECHECK)
+                           if error["code"] == "evidence_unstable" else error)
     elif delta is not None:
         result["web_delta"] = delta
     return result
